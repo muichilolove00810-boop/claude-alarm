@@ -1,0 +1,7 @@
+build/
+.gradle/
+app/build/
+local.properties
+topic.txt
+secrets.json
+*.apk

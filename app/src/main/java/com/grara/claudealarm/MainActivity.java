@@ -1,0 +1,479 @@
+package com.grara.claudealarm;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.NotificationManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.provider.Settings;
+import android.text.InputType;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.text.InputFilter;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.Spinner;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+
+public class MainActivity extends Activity {
+    private static final int ACCENT = 0xFFD97757;
+    private static final int BG = 0xFFF6F3EE;
+    private static final int TEXT = 0xFF2B2A27;
+    private static final int SUB = 0xFF7A766E;
+
+    static volatile boolean visible;
+    private final Handler h = new Handler(Looper.getMainLooper());
+    private TextView statusView, warnView, versionView;
+    private LinearLayout listView;
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            refreshStatus();
+            h.postDelayed(this, 2000);
+        }
+    };
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        getWindow().setStatusBarColor(BG);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        Notifier.ensureChannels(this);
+        buildUi();
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+        }
+        ListenService.start(this);
+        handleOpen(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        handleOpen(i);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        visible = true;
+        ListenService.onNewMessage = this::refreshList;
+        refreshList();
+        h.post(tick);
+        Updater.checkIfDue(this, Updater.OPEN_INTERVAL_MS);
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        visible = false;
+        ListenService.onNewMessage = null;
+        h.removeCallbacks(tick);
+    }
+
+    private int dp(float v) {
+        return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
+    }
+
+    private GradientDrawable round(int color, float r) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(r));
+        return g;
+    }
+
+    private TextView text(String s, float sp, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        return t;
+    }
+
+    private Button button(String label, boolean primary, View.OnClickListener l) {
+        Button btn = new Button(this);
+        btn.setText(label);
+        btn.setAllCaps(false);
+        btn.setTextSize(14);
+        btn.setTextColor(primary ? Color.WHITE : TEXT);
+        btn.setBackground(round(primary ? ACCENT : 0xFFE9E4DC, 12));
+        btn.setOnClickListener(l);
+        btn.setStateListAnimator(null);
+        return btn;
+    }
+
+    private void buildUi() {
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(BG);
+        sv.setFitsSystemWindows(true); // Android 15 의 화면 끝까지 그리기에서 상태바/내비바에 가리지 않게
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18), dp(22), dp(18), dp(24));
+        sv.addView(root);
+
+        root.addView(text("🔔 클로드 알람", 26, TEXT, true));
+        TextView sub = text("PC의 클로드가 작업을 끝내면 요청 내용과 결과를 알려줍니다.", 14, SUB, false);
+        sub.setPadding(0, dp(4), 0, dp(14));
+        root.addView(sub);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(round(Color.WHITE, 16));
+        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+        statusView = text("", 15, TEXT, true);
+        card.addView(statusView);
+        warnView = text("", 13, 0xFFB3261E, false);
+        warnView.setPadding(0, dp(6), 0, 0);
+        card.addView(warnView);
+        versionView = text("", 12, SUB, false);
+        versionView.setPadding(0, dp(6), 0, 0);
+        versionView.setOnClickListener(v -> {
+            Updater.checkIfDue(this, 0);
+            Toast.makeText(this, "업데이트 확인 중…", Toast.LENGTH_SHORT).show();
+        });
+        card.addView(versionView);
+        root.addView(card);
+
+        LinearLayout row0 = new LinearLayout(this);
+        row0.setPadding(0, dp(12), 0, 0);
+        row0.addView(button("💬 클로드에게 명령 보내기", true, v -> composeCommand(null)),
+                new LinearLayout.LayoutParams(0, dp(52), 1f));
+        root.addView(row0);
+
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setPadding(0, dp(8), 0, 0);
+        row1.addView(button("테스트 알림", false, v -> sendTest()), weight());
+        row1.addView(gap());
+        row1.addView(button("배터리 제한 해제", false, v -> askBattery()), weight());
+        root.addView(row1);
+
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setPadding(0, dp(8), 0, 0);
+        row2.addView(button("연결 설정", false, v -> editSettings()), weight());
+        row2.addView(gap());
+        row2.addView(button("기록 지우기", false, v -> confirmClear()), weight());
+        root.addView(row2);
+
+        TextView hist = text("받은 알림", 17, TEXT, true);
+        hist.setPadding(0, dp(22), 0, dp(8));
+        root.addView(hist);
+
+        listView = new LinearLayout(this);
+        listView.setOrientation(LinearLayout.VERTICAL);
+        root.addView(listView);
+
+        setContentView(sv);
+    }
+
+    private LinearLayout.LayoutParams weight() {
+        return new LinearLayout.LayoutParams(0, dp(48), 1f);
+    }
+
+    private View gap() {
+        View v = new View(this);
+        v.setLayoutParams(new LinearLayout.LayoutParams(dp(8), 1));
+        return v;
+    }
+
+    private void refreshStatus() {
+        statusView.setText("상태: " + ListenService.status);
+        StringBuilder w = new StringBuilder();
+        if (!getSystemService(NotificationManager.class).areNotificationsEnabled()) {
+            w.append("⚠ 알림 권한이 꺼져 있어요. 설정에서 알림을 허용해 주세요.\n");
+        }
+        PowerManager pm = getSystemService(PowerManager.class);
+        if (!pm.isIgnoringBatteryOptimizations(getPackageName())) {
+            w.append("⚠ 배터리 제한 때문에 화면이 꺼지면 알림이 늦을 수 있어요. '배터리 제한 해제'를 눌러 주세요.\n");
+        }
+        if (Prefs.topic(this).isEmpty()) w.append("⚠ 토픽이 비어 있어요. '연결 설정'에서 입력해 주세요.\n");
+        if (!Commander.ready(this)) w.append("⚠ 명령 보내기용 토픽/키가 없어요. '연결 설정'에서 입력해 주세요.\n");
+        String up = Updater.status;
+        versionView.setText("버전 v" + Updater.currentVersionName(this) + " · "
+                + (up.isEmpty() ? "자동 업데이트 켜짐 (눌러서 지금 확인)" : up));
+        warnView.setText(w.toString().trim());
+        warnView.setVisibility(w.length() == 0 ? View.GONE : View.VISIBLE);
+    }
+
+    private void refreshList() {
+        listView.removeAllViews();
+        List<JSONObject> hist = Prefs.history(this);
+        if (hist.isEmpty()) {
+            TextView t = text("아직 받은 알림이 없어요.\n'테스트 알림'으로 연결을 확인해 보세요.", 14, SUB, false);
+            t.setPadding(dp(4), dp(8), 0, 0);
+            listView.addView(t);
+            return;
+        }
+        SimpleDateFormat fmt = new SimpleDateFormat("M/d HH:mm", Locale.KOREA);
+        for (JSONObject e : hist) {
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setBackground(round(Color.WHITE, 14));
+            item.setPadding(dp(14), dp(12), dp(14), dp(12));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = dp(8);
+            item.setLayoutParams(lp);
+
+            String kind = Notifier.kind(e);
+            LinearLayout top = new LinearLayout(this);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+            TextView title = text(Notifier.emoji(kind) + " " + e.optString("title"), 15, TEXT, true);
+            top.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            top.addView(text(fmt.format(new Date(e.optLong("time") * 1000)), 12, SUB, false));
+            item.addView(top);
+
+            TextView body = text(e.optString("message"), 13, 0xFF4A4740, false);
+            body.setMaxLines(4);
+            body.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            body.setPadding(0, dp(6), 0, 0);
+            item.addView(body);
+
+            item.setOnClickListener(v -> showFull(e));
+            listView.addView(item);
+        }
+    }
+
+    private void showFull(JSONObject e) {
+        TextView t = text(e.optString("message"), 14, TEXT, false);
+        t.setTextIsSelectable(true);
+        t.setPadding(dp(20), dp(8), dp(20), dp(8));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(t);
+        Commander.Target target = Commander.target(this, e);
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle(Notifier.emoji(Notifier.kind(e)) + " " + e.optString("title"))
+                .setView(sv);
+        if (target != null) {
+            b.setPositiveButton("이어서 명령", (d, w) -> composeCommand(target))
+                    .setNegativeButton("닫기", null);
+        } else {
+            b.setPositiveButton("닫기", null);
+        }
+        b
+                .setNeutralButton("복사", (d, w) -> {
+                    getSystemService(ClipboardManager.class)
+                            .setPrimaryClip(ClipData.newPlainText("claude", e.optString("message")));
+                    Toast.makeText(this, "복사했어요", Toast.LENGTH_SHORT).show();
+                })
+                .show();
+    }
+
+    private void handleOpen(Intent i) {
+        if (i == null) return;
+        String id = i.getStringExtra("open_id");
+        if (id == null) return;
+        i.removeExtra("open_id");
+        for (JSONObject e : Prefs.history(this)) {
+            if (id.equals(e.optString("id"))) { showFull(e); return; }
+        }
+    }
+
+    private void sendTest() {
+        final String server = Prefs.server(this), topic = Prefs.topic(this);
+        new Thread(() -> {
+            String result;
+            try {
+                JSONObject o = new JSONObject();
+                o.put("topic", topic);
+                o.put("title", "테스트 알림");
+                o.put("message", "📝 요청: 연결 테스트\n\n💬 결과:\n폰 → 서버 → 폰 왕복이 잘 됩니다. 이제 PC의 클로드 작업이 끝나면 여기로 알림이 와요.");
+                o.put("tags", new JSONArray().put("test"));
+                HttpURLConnection c = (HttpURLConnection) new URL(server + "/").openConnection();
+                c.setRequestMethod("POST");
+                c.setDoOutput(true);
+                c.setConnectTimeout(15000);
+                c.setReadTimeout(15000);
+                c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                try (OutputStream os = c.getOutputStream()) {
+                    os.write(o.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                int code = c.getResponseCode();
+                c.disconnect();
+                result = code == 200 ? "보냈어요. 몇 초 안에 알림이 와야 정상이에요." : "보내기 실패: HTTP " + code;
+            } catch (Exception ex) {
+                result = "보내기 실패: " + ex.getMessage();
+            }
+            final String r = result;
+            h.post(() -> Toast.makeText(this, r, Toast.LENGTH_LONG).show());
+        }).start();
+    }
+
+    private void askBattery() {
+        PowerManager pm = getSystemService(PowerManager.class);
+        try {
+            if (!pm.isIgnoringBatteryOptimizations(getPackageName())) {
+                startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:" + getPackageName())));
+            } else {
+                Toast.makeText(this, "이미 해제되어 있어요", Toast.LENGTH_SHORT).show();
+            }
+        } catch (Exception e) {
+            startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+        }
+    }
+
+    private void editSettings() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        box.addView(text("서버 주소", 13, SUB, false));
+        EditText server = new EditText(this);
+        server.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        server.setText(Prefs.server(this));
+        box.addView(server);
+        box.addView(text("토픽 (PC의 config.json 과 같아야 함)", 13, SUB, false));
+        EditText topic = new EditText(this);
+        topic.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        topic.setText(Prefs.topic(this));
+        box.addView(topic);
+        box.addView(text("명령 토픽 (config.json 의 cmd_topic)", 13, SUB, false));
+        EditText cmdTopic = new EditText(this);
+        cmdTopic.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        cmdTopic.setText(Prefs.cmdTopic(this));
+        box.addView(cmdTopic);
+        box.addView(text("서명 키 (config.json 의 secret)", 13, SUB, false));
+        EditText secret = new EditText(this);
+        secret.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        secret.setText(Prefs.secret(this));
+        box.addView(secret);
+        ScrollView boxScroll = new ScrollView(this);
+        boxScroll.addView(box);
+        new AlertDialog.Builder(this)
+                .setTitle("연결 설정")
+                .setView(boxScroll)
+                .setPositiveButton("저장", (d, w) -> {
+                    Prefs.setConnection(this, server.getText().toString(), topic.getText().toString(),
+                            cmdTopic.getText().toString(), secret.getText().toString());
+                    ListenService.reconnect(this);
+                    Toast.makeText(this, "저장했어요. 다시 연결합니다.", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("취소", null)
+                .show();
+    }
+
+    /** 명령 입력 창. preset 이 있으면 그 작업(세션)에 이어서 보냄 */
+    private void composeCommand(Commander.Target preset) {
+        if (!Commander.ready(this)) {
+            Toast.makeText(this, "먼저 '연결 설정'에서 명령 토픽과 서명 키를 넣어 주세요", Toast.LENGTH_LONG).show();
+            return;
+        }
+        List<Commander.Target> targets = Commander.recentTargets(this);
+        if (preset != null) {
+            for (int i = 0; i < targets.size(); i++) {
+                if (targets.get(i).cwd.equalsIgnoreCase(preset.cwd)) { targets.remove(i); break; }
+            }
+            targets.add(0, preset);
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+
+        box.addView(text("작업 폴더", 13, SUB, false));
+        Spinner spinner = new Spinner(this);
+        List<String> labels = new ArrayList<>();
+        for (Commander.Target t : targets) labels.add(t.project + "  (" + t.cwd + ")");
+        labels.add("직접 입력…");
+        spinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, labels));
+        box.addView(spinner);
+
+        EditText path = new EditText(this);
+        path.setHint("예: C:\\Users\\grara\\Desktop\\프로젝트");
+        path.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        path.setVisibility(targets.isEmpty() ? View.VISIBLE : View.GONE);
+        box.addView(path);
+
+        CheckBox cont = new CheckBox(this);
+        cont.setText("이전 대화에 이어서 (같은 세션)");
+        cont.setTextColor(TEXT);
+        box.addView(cont);
+
+        Runnable sync = () -> {
+            int i = spinner.getSelectedItemPosition();
+            boolean custom = i < 0 || i >= targets.size();
+            path.setVisibility(custom ? View.VISIBLE : View.GONE);
+            boolean hasSid = !custom && !targets.get(i).sid.isEmpty();
+            cont.setEnabled(hasSid);
+            cont.setChecked(hasSid);
+        };
+        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) { sync.run(); }
+            @Override public void onNothingSelected(AdapterView<?> p) {}
+        });
+        sync.run();
+
+        box.addView(text("명령", 13, SUB, false));
+        EditText cmd = new EditText(this);
+        cmd.setHint("예: 테스트 돌려보고 실패하면 고쳐줘");
+        cmd.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        cmd.setMinLines(3);
+        cmd.setGravity(Gravity.TOP);
+        cmd.setFilters(new InputFilter[]{new InputFilter.LengthFilter(Commander.MAX_TEXT)});
+        box.addView(cmd);
+
+        TextView note = text("PC의 클로드가 이 폴더에서 '자동' 권한 모드로 실행합니다. 끝나면 결과 알림이 와요.", 12, SUB, false);
+        note.setPadding(0, dp(4), 0, dp(4));
+        box.addView(note);
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("💬 클로드에게 명령")
+                .setView(sv)
+                .setPositiveButton("보내기", null)
+                .setNegativeButton("취소", null)
+                .create();
+        dlg.setOnShowListener(x -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            int i = spinner.getSelectedItemPosition();
+            boolean custom = i < 0 || i >= targets.size();
+            String cwd = custom ? path.getText().toString().trim() : targets.get(i).cwd;
+            String sid = (!custom && cont.isChecked()) ? targets.get(i).sid : "";
+            String text = cmd.getText().toString().trim();
+            if (cwd.isEmpty()) { Toast.makeText(this, "작업 폴더를 입력해 주세요", Toast.LENGTH_SHORT).show(); return; }
+            if (text.isEmpty()) { Toast.makeText(this, "명령을 입력해 주세요", Toast.LENGTH_SHORT).show(); return; }
+            dlg.dismiss();
+            new Thread(() -> {
+                String err = Commander.send(this, cwd, sid, text);
+                h.post(() -> Toast.makeText(this, err == null
+                        ? "보냈어요. PC가 받으면 📨 알림이 와요." : err, Toast.LENGTH_LONG).show());
+            }).start();
+        }));
+        dlg.show();
+    }
+
+    private void confirmClear() {
+        new AlertDialog.Builder(this)
+                .setMessage("받은 알림 기록을 모두 지울까요?")
+                .setPositiveButton("지우기", (d, w) -> { Prefs.clearHistory(this); refreshList(); })
+                .setNegativeButton("취소", null)
+                .show();
+    }
+}

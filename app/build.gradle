@@ -1,0 +1,48 @@
+plugins { id 'com.android.application' }
+
+// 서명 정보는 local.properties (공유 금지)
+def localProps = new Properties()
+def lp = rootProject.file('local.properties')
+if (lp.exists()) lp.withInputStream { localProps.load(it) }
+// PC 와 같은 ntfy 토픽/명령 토픽/서명 키 (secrets.json, 공유 금지)
+// 공개 배포용(-PpublicBuild)에는 넣지 않는다: 처음 설치한 개인용 APK 가 폰에 저장해 두고, 업데이트 후에도 유지됨
+def secrets = [topic: '', cmd_topic: '', secret: '']
+def secretsFile = rootProject.file('secrets.json')
+if (secretsFile.exists() && !project.hasProperty('publicBuild')) {
+    secrets.putAll(new groovy.json.JsonSlurper().parse(secretsFile))
+}
+
+android {
+    namespace 'com.grara.claudealarm'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.grara.claudealarm'
+        minSdk 26
+        targetSdk 35
+        versionCode 2
+        versionName '1.1'
+        buildConfigField 'String', 'DEFAULT_TOPIC', "\"${secrets.topic}\""
+        buildConfigField 'String', 'DEFAULT_CMD_TOPIC', "\"${secrets.cmd_topic}\""
+        buildConfigField 'String', 'DEFAULT_SECRET', "\"${secrets.secret}\""
+        buildConfigField 'String', 'DEFAULT_SERVER', '"https://ntfy.sh"'
+    }
+    buildFeatures { buildConfig true }
+    signingConfigs {
+        release {
+            storeFile file(localProps.getProperty('release.storeFile', 'missing.jks'))
+            storePassword localProps.getProperty('release.storePassword', '')
+            keyAlias localProps.getProperty('release.keyAlias', '')
+            keyPassword localProps.getProperty('release.keyPassword', '')
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
