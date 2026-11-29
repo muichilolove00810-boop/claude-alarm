@@ -181,7 +181,10 @@ public class MainActivity extends Activity {
 
         LinearLayout row0 = new LinearLayout(this);
         row0.setPadding(0, dp(12), 0, 0);
-        row0.addView(button("💬 클로드에게 명령 보내기", true, v -> composeCommand(null)),
+        row0.addView(button("💬 클로드에게 명령", true, v -> composeCommand(null)),
+                new LinearLayout.LayoutParams(0, dp(52), 1.2f));
+        row0.addView(gap());
+        row0.addView(button("📢 모두에게 공지", true, v -> composeCommand(null, true)),
                 new LinearLayout.LayoutParams(0, dp(52), 1f));
         root.addView(row0);
 
@@ -404,10 +407,18 @@ public class MainActivity extends Activity {
     /** 명령 대상 하나 (열린 클로드 창 / 최근 폴더 / 직접 입력) */
     private static final class Choice {
         final String label, cwd, sid;
-        final boolean live, custom;
+        final boolean live, custom, broadcast;
         Choice(String label, String cwd, String sid, boolean live, boolean custom) {
-            this.label = label; this.cwd = cwd; this.sid = sid; this.live = live; this.custom = custom;
+            this(label, cwd, sid, live, custom, false);
         }
+        Choice(String label, String cwd, String sid, boolean live, boolean custom, boolean broadcast) {
+            this.label = label; this.cwd = cwd; this.sid = sid; this.live = live; this.custom = custom;
+            this.broadcast = broadcast;
+        }
+    }
+
+    private static String key(Choice c) {
+        return (c.broadcast ? "B" : c.custom ? "C" : c.live ? "L" : "F") + "|" + c.sid + "|" + c.cwd;
     }
 
     private List<Choice> buildChoices(Commander.Target preset) {
@@ -425,12 +436,16 @@ public class MainActivity extends Activity {
         for (Commander.Target t : targets) {
             out.add(new Choice("📁 " + t.project + "  (" + t.cwd + ")", t.cwd, t.sid, false, false));
         }
+        out.add(new Choice("📢 열린 모든 클로드 창에 공지 ("
+                + Commander.liveSessions(this).size() + "개)", "", "", false, false, true));
         out.add(new Choice("✏ 다른 폴더 직접 입력…", "", "", false, true));
         return out;
     }
 
     /** 명령 입력 창. preset 이 있으면 그 작업(세션)을 먼저 고름 (그 대화가 PC에서 열려 있으면 그 창으로) */
-    private void composeCommand(Commander.Target preset) {
+    private void composeCommand(Commander.Target preset) { composeCommand(preset, false); }
+
+    private void composeCommand(Commander.Target preset, boolean broadcastFirst) {
         if (!Commander.ready(this)) {
             Toast.makeText(this, "먼저 '연결 설정'에서 명령 토픽과 서명 키를 넣어 주세요", Toast.LENGTH_LONG).show();
             return;
@@ -470,11 +485,13 @@ public class MainActivity extends Activity {
             int i = spinner.getSelectedItemPosition();
             Choice ch = (i >= 0 && i < choices.size()) ? choices.get(i) : choices.get(choices.size() - 1);
             path.setVisibility(ch.custom ? View.VISIBLE : View.GONE);
-            boolean canResume = !ch.live && !ch.custom && !ch.sid.isEmpty();
-            cont.setVisibility(ch.live ? View.GONE : View.VISIBLE);
+            boolean canResume = !ch.live && !ch.custom && !ch.broadcast && !ch.sid.isEmpty();
+            cont.setVisibility(ch.live || ch.broadcast ? View.GONE : View.VISIBLE);
             cont.setEnabled(canResume);
             cont.setChecked(canResume);
-            note.setText(ch.live
+            note.setText(ch.broadcast
+                    ? "PC에서 열려 있는 모든 클로드 창에 같은 내용이 동시에 전달돼요. 몇 개 창에 들어갔는지 알림이 와요."
+                    : ch.live
                     ? "PC에서 열려 있는 그 클로드 창에 바로 전달돼요. 그 창에서 작업하고, 끝나면 결과 알림이 와요."
                     : "PC의 클로드가 이 폴더에서 백그라운드로 '자동' 권한 모드로 실행해요. 끝나면 결과 알림이 와요.");
         };
@@ -482,14 +499,16 @@ public class MainActivity extends Activity {
         // 목록을 다시 그림 (선택은 같은 세션/폴더면 유지)
         Runnable fill = () -> {
             int cur = spinner.getSelectedItemPosition();
-            String keep = (cur >= 0 && cur < choices.size()) ? choices.get(cur).sid + "|" + choices.get(cur).cwd : null;
+            String keep = (cur >= 0 && cur < choices.size()) ? key(choices.get(cur)) : null;
             adapter.clear();
             for (Choice ch : choices) adapter.add(ch.label);
             adapter.notifyDataSetChanged();
             int sel = 0;
-            if (keep != null) {
+            if (keep == null && broadcastFirst) {
+                for (int k = 0; k < choices.size(); k++) if (choices.get(k).broadcast) { sel = k; break; }
+            } else if (keep != null) {
                 for (int k = 0; k < choices.size(); k++) {
-                    if ((choices.get(k).sid + "|" + choices.get(k).cwd).equalsIgnoreCase(keep)) { sel = k; break; }
+                    if (key(choices.get(k)).equalsIgnoreCase(keep)) { sel = k; break; }
                 }
             } else if (preset != null) {
                 // 알림에서 '이어서 명령'으로 왔고 그 대화가 열려 있으면 그 창을 먼저 고름
@@ -552,6 +571,17 @@ public class MainActivity extends Activity {
             dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
                 int i = spinner.getSelectedItemPosition();
                 Choice ch = (i >= 0 && i < choices.size()) ? choices.get(i) : choices.get(choices.size() - 1);
+                if (ch.broadcast) {
+                    String t = cmd.getText().toString().trim();
+                    if (t.isEmpty()) { Toast.makeText(this, "공지 내용을 입력해 주세요", Toast.LENGTH_SHORT).show(); return; }
+                    dlg.dismiss();
+                    new Thread(() -> {
+                        String err = Commander.broadcast(this, t);
+                        h.post(() -> Toast.makeText(this, err == null
+                                ? "공지를 보냈어요. 전달 결과 알림이 와요." : err, Toast.LENGTH_LONG).show());
+                    }).start();
+                    return;
+                }
                 String cwd = ch.custom ? path.getText().toString().trim() : ch.cwd;
                 // 열린 창은 항상 그 세션으로 (PC 가 그 창에 전달), 폴더는 체크했을 때만 이어서
                 String sid = ch.live ? ch.sid : ((!ch.custom && cont.isChecked()) ? ch.sid : "");

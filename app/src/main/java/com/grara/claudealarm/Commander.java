@@ -141,6 +141,21 @@ final class Commander {
     /** 목록을 받은 시각 (초, 없으면 0) */
     static long liveTime(Context c) { return Prefs.liveSessions(c).optLong("time", 0); }
 
+    /** 열려 있는 모든 클로드 창에 공지 (백그라운드 스레드에서). 성공하면 null */
+    static String broadcast(Context c, String text) {
+        try {
+            text = text == null ? "" : text.trim();
+            if (text.isEmpty()) return "공지 내용을 입력해 주세요";
+            if (text.length() > MAX_TEXT) text = text.substring(0, MAX_TEXT);
+            JSONObject p = new JSONObject();
+            p.put("type", "broadcast");
+            p.put("text", text);
+            return publish(c, p);
+        } catch (Exception ex) {
+            return "보내기 실패: " + ex.getMessage();
+        }
+    }
+
     /** PC 에 열린 세션 목록을 다시 보내 달라고 요청 (백그라운드 스레드에서) */
     static String requestList(Context c) {
         try {
