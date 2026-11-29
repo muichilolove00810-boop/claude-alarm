@@ -61,19 +61,32 @@ final class Notifier {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
+    private static volatile String lastServiceText = "연결 중…";
+
     static Notification serviceNotif(Context c, String text) {
+        lastServiceText = text;
+        boolean on = Prefs.alertsOn(c);
+        PendingIntent toggle = PendingIntent.getBroadcast(c, 9, new Intent(c, ToggleReceiver.class),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(c, CH_SERVICE)
                 .setSmallIcon(R.drawable.ic_notify)
-                .setContentTitle("클로드 알람 대기 중")
+                .setContentTitle(on ? "클로드 알람 대기 중 · 🔔 알림 켜짐" : "클로드 알람 · 🔕 알림 꺼짐 (기록만 남김)")
                 .setContentText(text)
                 .setOngoing(true)
                 .setShowWhen(false)
                 .setContentIntent(openApp(c, null))
+                .addAction(new Notification.Action.Builder(Icon.createWithResource(c, R.drawable.ic_notify),
+                        on ? "알림 끄기" : "알림 켜기", toggle).build())
                 .build();
     }
 
     static void updateService(Context c, String text) {
         c.getSystemService(NotificationManager.class).notify(SERVICE_ID, serviceNotif(c, text));
+    }
+
+    /** 알림 켜기/끄기 후 상시 알림 문구만 새로 그림 */
+    static void refreshService(Context c) {
+        updateService(c, lastServiceText);
     }
 
     static String kind(JSONObject e) {

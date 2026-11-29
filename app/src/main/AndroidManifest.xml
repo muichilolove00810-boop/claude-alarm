@@ -41,5 +41,6 @@
         <receiver android:name=".WatchdogReceiver" android:exported="false" />
         <receiver android:name=".InstallReceiver" android:exported="false" />
         <receiver android:name=".ReplyReceiver" android:exported="false" />
+        <receiver android:name=".ToggleReceiver" android:exported="false" />
     </application>
 </manifest>

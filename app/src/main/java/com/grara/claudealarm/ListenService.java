@@ -203,7 +203,7 @@ public class ListenService extends Service {
                 return;
             }
             if (Prefs.addHistory(this, e)) {
-                Notifier.show(this, e);
+                if (Prefs.alertsOn(this)) Notifier.show(this, e);
                 Runnable cb = onNewMessage;
                 if (cb != null) main.post(cb);
             }

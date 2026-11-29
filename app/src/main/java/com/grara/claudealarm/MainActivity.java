@@ -56,6 +56,8 @@ public class MainActivity extends Activity {
     static volatile boolean visible;
     private final Handler h = new Handler(Looper.getMainLooper());
     private TextView statusView, warnView, versionView;
+    private android.widget.Switch alertSwitch;
+    private boolean syncingSwitch;
     private LinearLayout listView;
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -149,6 +151,20 @@ public class MainActivity extends Activity {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(round(Color.WHITE, 16));
         card.setPadding(dp(16), dp(14), dp(16), dp(14));
+        alertSwitch = new android.widget.Switch(this);
+        alertSwitch.setTextSize(16);
+        alertSwitch.setTextColor(TEXT);
+        alertSwitch.setTypeface(Typeface.DEFAULT_BOLD);
+        alertSwitch.setPadding(0, 0, 0, dp(8));
+        alertSwitch.setOnCheckedChangeListener((b, on) -> {
+            if (syncingSwitch) return;
+            Prefs.setAlertsOn(this, on);
+            Notifier.refreshService(this);
+            refreshStatus();
+            Toast.makeText(this, on ? "🔔 알림을 받아요" : "🔕 알림을 끕니다. 받은 내용은 기록에만 남아요.",
+                    Toast.LENGTH_SHORT).show();
+        });
+        card.addView(alertSwitch);
         statusView = text("", 15, TEXT, true);
         card.addView(statusView);
         warnView = text("", 13, 0xFFB3261E, false);
@@ -205,6 +221,11 @@ public class MainActivity extends Activity {
     }
 
     private void refreshStatus() {
+        boolean on = Prefs.alertsOn(this);
+        syncingSwitch = true;
+        alertSwitch.setChecked(on);
+        syncingSwitch = false;
+        alertSwitch.setText(on ? "🔔 알림 받기 (켜짐)" : "🔕 알림 받기 (꺼짐 · 기록만 남김)");
         statusView.setText("상태: " + ListenService.status);
         StringBuilder w = new StringBuilder();
         if (!getSystemService(NotificationManager.class).areNotificationsEnabled()) {

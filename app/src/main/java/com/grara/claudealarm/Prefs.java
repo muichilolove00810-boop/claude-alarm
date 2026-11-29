@@ -61,6 +61,10 @@ final class Prefs {
         e.apply();
     }
 
+    /** 알림 받기 켜짐/꺼짐 (꺼져 있으면 소리·팝업 없이 기록만 남김) */
+    static boolean alertsOn(Context c) { return sp(c).getBoolean("alerts_on", true); }
+    static void setAlertsOn(Context c, boolean on) { sp(c).edit().putBoolean("alerts_on", on).commit(); }
+
     /** PC 에서 지금 열려 있는 클로드 목록 (claude_remote.py 가 보낸 마지막 스냅숏) */
     static void setLiveSessions(Context c, String json) { sp(c).edit().putString("live", json).apply(); }
 
