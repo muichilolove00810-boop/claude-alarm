@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 public class ListenService extends Service {
     static volatile String status = "꺼짐";
     static volatile Runnable onNewMessage; // MainActivity 가 화면 갱신용으로 등록
+    static volatile Runnable onSessions;   // 명령 창이 열린 세션 목록 갱신용으로 등록
 
     private volatile boolean running;
     private volatile HttpURLConnection conn;
@@ -187,6 +188,20 @@ public class ListenService extends Service {
             e.put("message", o.optString("message", ""));
             if (o.has("tags")) e.put("tags", o.getJSONArray("tags"));
             Prefs.setLastId(this, o.optString("id"));
+            // 알림으로 보이지 않는 PC 신호들 (서명이 맞을 때만 따름)
+            String sys = Notifier.systemKind(e);
+            if (sys != null) {
+                if (Commander.verifyNotification(this, e)) {
+                    if (sys.equals("sessions")) {
+                        Prefs.setLiveSessions(this, e.optString("message"));
+                        Runnable cb = onSessions;
+                        if (cb != null) main.post(cb);
+                    } else if (sys.equals("update")) {
+                        Updater.checkIfDue(this, 0);
+                    }
+                }
+                return;
+            }
             if (Prefs.addHistory(this, e)) {
                 Notifier.show(this, e);
                 Runnable cb = onNewMessage;

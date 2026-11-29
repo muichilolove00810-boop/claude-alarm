@@ -51,4 +51,7 @@ if ($LASTEXITCODE -ne 0) { throw "업로드 실패" }
 .\gradlew.bat assembleRelease --console=plain
 if ($LASTEXITCODE -ne 0) { throw "개인용 빌드 실패" }
 Copy-Item "app\build\outputs\apk\release\app-release.apk" "$env:USERPROFILE\Desktop\클로드알람.apk" -Force
+
+# 폰 앱(v1.2+)에 '지금 업데이트 확인' 신호 보내기 (서명됨, 알림으로 보이지 않음)
+python "$env:USERPROFILE\.claude\tools\claude-alarm\claude_alarm.py" update
 Write-Host "배포 완료: $tag (versionCode $code)"

@@ -85,6 +85,16 @@ final class Notifier {
         return "done";
     }
 
+    /** 알림/기록에 넣지 않는 시스템 메시지 종류 (없으면 null) */
+    static String systemKind(JSONObject e) {
+        JSONArray t = e.optJSONArray("tags");
+        if (t != null) for (int i = 0; i < t.length(); i++) {
+            String s = t.optString(i);
+            if (s.equals("sessions") || s.equals("update")) return s;
+        }
+        return null;
+    }
+
     static String emoji(String kind) {
         switch (kind) {
             case "fail": return "❌";

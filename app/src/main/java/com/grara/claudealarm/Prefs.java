@@ -61,6 +61,17 @@ final class Prefs {
         e.apply();
     }
 
+    /** PC 에서 지금 열려 있는 클로드 목록 (claude_remote.py 가 보낸 마지막 스냅숏) */
+    static void setLiveSessions(Context c, String json) { sp(c).edit().putString("live", json).apply(); }
+
+    static JSONObject liveSessions(Context c) {
+        try {
+            return new JSONObject(sp(c).getString("live", "{}"));
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+
     static String lastId(Context c) { return sp(c).getString("lastId", ""); }
     static void setLastId(Context c, String id) { sp(c).edit().putString("lastId", id).apply(); }
     static long lastSeen(Context c) { return sp(c).getLong("lastSeen", 0); }

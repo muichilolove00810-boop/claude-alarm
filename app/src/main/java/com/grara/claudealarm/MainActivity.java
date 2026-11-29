@@ -380,11 +380,19 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    /** 명령 입력 창. preset 이 있으면 그 작업(세션)에 이어서 보냄 */
-    private void composeCommand(Commander.Target preset) {
-        if (!Commander.ready(this)) {
-            Toast.makeText(this, "먼저 '연결 설정'에서 명령 토픽과 서명 키를 넣어 주세요", Toast.LENGTH_LONG).show();
-            return;
+    /** 명령 대상 하나 (열린 클로드 창 / 최근 폴더 / 직접 입력) */
+    private static final class Choice {
+        final String label, cwd, sid;
+        final boolean live, custom;
+        Choice(String label, String cwd, String sid, boolean live, boolean custom) {
+            this.label = label; this.cwd = cwd; this.sid = sid; this.live = live; this.custom = custom;
+        }
+    }
+
+    private List<Choice> buildChoices(Commander.Target preset) {
+        List<Choice> out = new ArrayList<>();
+        for (Commander.Live s : Commander.liveSessions(this)) {
+            out.add(new Choice("🟢 " + s.name + " · " + s.project + " (" + s.statusKo() + ")", s.cwd, s.sid, true, false));
         }
         List<Commander.Target> targets = Commander.recentTargets(this);
         if (preset != null) {
@@ -393,22 +401,40 @@ public class MainActivity extends Activity {
             }
             targets.add(0, preset);
         }
+        for (Commander.Target t : targets) {
+            out.add(new Choice("📁 " + t.project + "  (" + t.cwd + ")", t.cwd, t.sid, false, false));
+        }
+        out.add(new Choice("✏ 다른 폴더 직접 입력…", "", "", false, true));
+        return out;
+    }
+
+    /** 명령 입력 창. preset 이 있으면 그 작업(세션)을 먼저 고름 (그 대화가 PC에서 열려 있으면 그 창으로) */
+    private void composeCommand(Commander.Target preset) {
+        if (!Commander.ready(this)) {
+            Toast.makeText(this, "먼저 '연결 설정'에서 명령 토픽과 서명 키를 넣어 주세요", Toast.LENGTH_LONG).show();
+            return;
+        }
+        final List<Choice> choices = new ArrayList<>(buildChoices(preset));
+
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(8), dp(20), 0);
 
-        box.addView(text("작업 폴더", 13, SUB, false));
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(text("보낼 곳", 13, SUB, false), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView liveInfo = text("", 12, SUB, false);
+        head.addView(liveInfo);
+        box.addView(head);
+
         Spinner spinner = new Spinner(this);
-        List<String> labels = new ArrayList<>();
-        for (Commander.Target t : targets) labels.add(t.project + "  (" + t.cwd + ")");
-        labels.add("직접 입력…");
-        spinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, labels));
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, new ArrayList<>());
+        spinner.setAdapter(adapter);
         box.addView(spinner);
 
         EditText path = new EditText(this);
         path.setHint("예: C:\\Users\\grara\\Desktop\\프로젝트");
         path.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        path.setVisibility(targets.isEmpty() ? View.VISIBLE : View.GONE);
         box.addView(path);
 
         CheckBox cont = new CheckBox(this);
@@ -416,19 +442,54 @@ public class MainActivity extends Activity {
         cont.setTextColor(TEXT);
         box.addView(cont);
 
+        TextView note = text("", 12, SUB, false);
+        note.setPadding(0, dp(4), 0, dp(4));
+
         Runnable sync = () -> {
             int i = spinner.getSelectedItemPosition();
-            boolean custom = i < 0 || i >= targets.size();
-            path.setVisibility(custom ? View.VISIBLE : View.GONE);
-            boolean hasSid = !custom && !targets.get(i).sid.isEmpty();
-            cont.setEnabled(hasSid);
-            cont.setChecked(hasSid);
+            Choice ch = (i >= 0 && i < choices.size()) ? choices.get(i) : choices.get(choices.size() - 1);
+            path.setVisibility(ch.custom ? View.VISIBLE : View.GONE);
+            boolean canResume = !ch.live && !ch.custom && !ch.sid.isEmpty();
+            cont.setVisibility(ch.live ? View.GONE : View.VISIBLE);
+            cont.setEnabled(canResume);
+            cont.setChecked(canResume);
+            note.setText(ch.live
+                    ? "PC에서 열려 있는 그 클로드 창에 바로 전달돼요. 그 창에서 작업하고, 끝나면 결과 알림이 와요."
+                    : "PC의 클로드가 이 폴더에서 백그라운드로 '자동' 권한 모드로 실행해요. 끝나면 결과 알림이 와요.");
+        };
+
+        // 목록을 다시 그림 (선택은 같은 세션/폴더면 유지)
+        Runnable fill = () -> {
+            int cur = spinner.getSelectedItemPosition();
+            String keep = (cur >= 0 && cur < choices.size()) ? choices.get(cur).sid + "|" + choices.get(cur).cwd : null;
+            adapter.clear();
+            for (Choice ch : choices) adapter.add(ch.label);
+            adapter.notifyDataSetChanged();
+            int sel = 0;
+            if (keep != null) {
+                for (int k = 0; k < choices.size(); k++) {
+                    if ((choices.get(k).sid + "|" + choices.get(k).cwd).equalsIgnoreCase(keep)) { sel = k; break; }
+                }
+            } else if (preset != null) {
+                // 알림에서 '이어서 명령'으로 왔고 그 대화가 열려 있으면 그 창을 먼저 고름
+                for (int k = 0; k < choices.size(); k++) {
+                    Choice ch = choices.get(k);
+                    if (ch.live && !preset.sid.isEmpty() && ch.sid.equals(preset.sid)) { sel = k; break; }
+                    if (!ch.live && ch.cwd.equalsIgnoreCase(preset.cwd)) { sel = k; break; }
+                }
+            }
+            spinner.setSelection(sel);
+            long t = Commander.liveTime(this);
+            liveInfo.setText(t == 0 ? "열린 창 목록 받는 중…"
+                    : "열린 창 " + Commander.liveSessions(this).size() + "개 · "
+                    + new SimpleDateFormat("HH:mm", Locale.KOREA).format(new Date(t * 1000)) + " 기준");
+            sync.run();
         };
         spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) { sync.run(); }
             @Override public void onNothingSelected(AdapterView<?> p) {}
         });
-        sync.run();
+        fill.run();
 
         box.addView(text("명령", 13, SUB, false));
         EditText cmd = new EditText(this);
@@ -438,10 +499,16 @@ public class MainActivity extends Activity {
         cmd.setGravity(Gravity.TOP);
         cmd.setFilters(new InputFilter[]{new InputFilter.LengthFilter(Commander.MAX_TEXT)});
         box.addView(cmd);
-
-        TextView note = text("PC의 클로드가 이 폴더에서 '자동' 권한 모드로 실행합니다. 끝나면 결과 알림이 와요.", 12, SUB, false);
-        note.setPadding(0, dp(4), 0, dp(4));
         box.addView(note);
+
+        // 창을 열 때 PC 에 최신 목록을 요청하고, 도착하면 목록 갱신
+        ListenService.onSessions = () -> {
+            List<Choice> fresh = buildChoices(preset);
+            choices.clear();
+            choices.addAll(fresh);
+            fill.run();
+        };
+        new Thread(() -> Commander.requestList(this)).start();
 
         ScrollView sv = new ScrollView(this);
         sv.addView(box);
@@ -449,23 +516,35 @@ public class MainActivity extends Activity {
                 .setTitle("💬 클로드에게 명령")
                 .setView(sv)
                 .setPositiveButton("보내기", null)
+                .setNeutralButton("목록 새로고침", null)
                 .setNegativeButton("취소", null)
                 .create();
-        dlg.setOnShowListener(x -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            int i = spinner.getSelectedItemPosition();
-            boolean custom = i < 0 || i >= targets.size();
-            String cwd = custom ? path.getText().toString().trim() : targets.get(i).cwd;
-            String sid = (!custom && cont.isChecked()) ? targets.get(i).sid : "";
-            String text = cmd.getText().toString().trim();
-            if (cwd.isEmpty()) { Toast.makeText(this, "작업 폴더를 입력해 주세요", Toast.LENGTH_SHORT).show(); return; }
-            if (text.isEmpty()) { Toast.makeText(this, "명령을 입력해 주세요", Toast.LENGTH_SHORT).show(); return; }
-            dlg.dismiss();
-            new Thread(() -> {
-                String err = Commander.send(this, cwd, sid, text);
-                h.post(() -> Toast.makeText(this, err == null
-                        ? "보냈어요. PC가 받으면 📨 알림이 와요." : err, Toast.LENGTH_LONG).show());
-            }).start();
-        }));
+        dlg.setOnDismissListener(x -> ListenService.onSessions = null);
+        dlg.setOnShowListener(x -> {
+            dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+                liveInfo.setText("열린 창 목록 받는 중…");
+                new Thread(() -> {
+                    String err = Commander.requestList(this);
+                    if (err != null) h.post(() -> Toast.makeText(this, err, Toast.LENGTH_SHORT).show());
+                }).start();
+            });
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                int i = spinner.getSelectedItemPosition();
+                Choice ch = (i >= 0 && i < choices.size()) ? choices.get(i) : choices.get(choices.size() - 1);
+                String cwd = ch.custom ? path.getText().toString().trim() : ch.cwd;
+                // 열린 창은 항상 그 세션으로 (PC 가 그 창에 전달), 폴더는 체크했을 때만 이어서
+                String sid = ch.live ? ch.sid : ((!ch.custom && cont.isChecked()) ? ch.sid : "");
+                String text = cmd.getText().toString().trim();
+                if (cwd.isEmpty()) { Toast.makeText(this, "작업 폴더를 입력해 주세요", Toast.LENGTH_SHORT).show(); return; }
+                if (text.isEmpty()) { Toast.makeText(this, "명령을 입력해 주세요", Toast.LENGTH_SHORT).show(); return; }
+                dlg.dismiss();
+                new Thread(() -> {
+                    String err = Commander.send(this, cwd, sid, text);
+                    h.post(() -> Toast.makeText(this, err == null
+                            ? "보냈어요. PC가 받으면 📨 알림이 와요." : err, Toast.LENGTH_LONG).show());
+                }).start();
+            });
+        });
         dlg.show();
     }
 

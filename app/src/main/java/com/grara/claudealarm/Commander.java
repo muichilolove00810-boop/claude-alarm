@@ -109,6 +109,49 @@ final class Commander {
         return new ArrayList<>(m.values());
     }
 
+    /** PC 에서 지금 열려 있는 클로드 창 */
+    static final class Live {
+        final String sid, name, cwd, project, status;
+        Live(JSONObject o) {
+            sid = o.optString("sid");
+            name = o.optString("name");
+            cwd = o.optString("cwd");
+            project = o.optString("project");
+            status = o.optString("status");
+        }
+        String statusKo() {
+            switch (status) {
+                case "busy": return "작업 중";
+                case "idle": return "대기 중";
+                default: return status;
+            }
+        }
+    }
+
+    static List<Live> liveSessions(Context c) {
+        List<Live> out = new ArrayList<>();
+        JSONArray a = Prefs.liveSessions(c).optJSONArray("sessions");
+        if (a != null) for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.optJSONObject(i);
+            if (o != null && !o.optString("sid").isEmpty()) out.add(new Live(o));
+        }
+        return out;
+    }
+
+    /** 목록을 받은 시각 (초, 없으면 0) */
+    static long liveTime(Context c) { return Prefs.liveSessions(c).optLong("time", 0); }
+
+    /** PC 에 열린 세션 목록을 다시 보내 달라고 요청 (백그라운드 스레드에서) */
+    static String requestList(Context c) {
+        try {
+            JSONObject p = new JSONObject();
+            p.put("type", "list");
+            return publish(c, p);
+        } catch (Exception ex) {
+            return "요청 실패: " + ex.getMessage();
+        }
+    }
+
     static boolean ready(Context c) {
         return !Prefs.cmdTopic(c).isEmpty() && !Prefs.secret(c).isEmpty();
     }
@@ -120,15 +163,26 @@ final class Commander {
             text = text.trim();
             if (text.isEmpty()) return "명령을 입력해 주세요";
             if (text.length() > MAX_TEXT) text = text.substring(0, MAX_TEXT);
-            byte[] nb = new byte[12];
-            new SecureRandom().nextBytes(nb);
             JSONObject p = new JSONObject();
-            p.put("v", 1);
-            p.put("ts", System.currentTimeMillis() / 1000);
-            p.put("nonce", hex(nb));
+            p.put("type", "run");
             p.put("cwd", cwd);
             p.put("sid", sid == null ? "" : sid);
             p.put("text", text);
+            return publish(c, p);
+        } catch (Exception ex) {
+            return "보내기 실패: " + ex.getMessage();
+        }
+    }
+
+    /** v/ts/nonce 를 붙여 서명하고 명령 토픽에 올림. 성공하면 null */
+    private static String publish(Context c, JSONObject p) {
+        try {
+            if (!ready(c)) return "명령 토픽/키가 설정되지 않았어요 ('연결 설정')";
+            byte[] nb = new byte[12];
+            new SecureRandom().nextBytes(nb);
+            p.put("v", 1);
+            p.put("ts", System.currentTimeMillis() / 1000);
+            p.put("nonce", hex(nb));
             String payload = p.toString();
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(Prefs.secret(c).getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
