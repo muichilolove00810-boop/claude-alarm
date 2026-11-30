@@ -278,8 +278,10 @@ public class MainActivity extends Activity {
             LinearLayout top = new LinearLayout(this);
             top.setGravity(Gravity.CENTER_VERTICAL);
             boolean canAnswer = openAsk(e) != null;
+            boolean canAdmin = !canAnswer && openAdmin(e) != null;
             TextView title = text(Notifier.emoji(kind) + " " + e.optString("title")
-                    + (canAnswer ? "  👉 눌러서 답하기" : ""), 15, canAnswer ? ACCENT : TEXT, true);
+                    + (canAnswer ? "  👉 눌러서 답하기" : canAdmin ? "  👉 눌러서 승인/거절" : ""), 15,
+                    canAnswer || canAdmin ? ACCENT : TEXT, true);
             top.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
             top.addView(text(fmt.format(new Date(e.optLong("time") * 1000)), 12, SUB, false));
             item.addView(top);
@@ -387,9 +389,78 @@ public class MainActivity extends Activity {
         dlg.show();
     }
 
+    /** 아직 결정할 수 있는 관리자 요청이면 그 데이터, 아니면 null */
+    private JSONObject openAdmin(JSONObject e) {
+        if (!Notifier.kind(e).equals("admin")) return null;
+        JSONObject a = Commander.parseAdmin(this, e);
+        if (a == null || Prefs.isAskDone(this, "adm:" + a.optString("rid"))) return null;
+        if (System.currentTimeMillis() / 1000 - e.optLong("time") > 30 * 60) return null;
+        return a;
+    }
+
+    /** 관리자 권한 요청 검토: 명령 전체를 보고 PIN 으로 승인하거나 거절 */
+    private void adminDialog(JSONObject e, JSONObject a) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(8));
+        box.addView(text("이유: " + a.optString("reason", "(없음)") + "\n폴더: " + a.optString("cwd"), 13, SUB, false));
+        TextView cmdView = text(a.optString("cmd"), 12, TEXT, false);
+        cmdView.setTypeface(Typeface.MONOSPACE);
+        cmdView.setTextIsSelectable(true);
+        cmdView.setBackground(round(0xFFF1EDE6, 8));
+        cmdView.setPadding(dp(10), dp(8), dp(10), dp(8));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(8);
+        box.addView(cmdView, lp);
+        TextView warn = text("⚠ 이 명령이 PC에서 관리자 권한으로 실행돼요. 내용을 확인한 뒤 승인해 주세요.", 12, 0xFFB3261E, false);
+        warn.setPadding(0, dp(8), 0, dp(4));
+        box.addView(warn);
+        EditText pin = new EditText(this);
+        pin.setHint("PIN (PC에서 설치할 때 정한 숫자)");
+        pin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        pin.setFilters(new InputFilter[]{new InputFilter.LengthFilter(8)});
+        box.addView(pin);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("🛡 " + e.optString("title"))
+                .setView(sv)
+                .setPositiveButton("승인", null)
+                .setNegativeButton("거절", null)
+                .setNeutralButton("나중에", null)
+                .create();
+        dlg.setOnShowListener(x -> {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                String p = pin.getText().toString().trim();
+                if (!p.matches("\\d{4,8}")) { Toast.makeText(this, "PIN 숫자 4~8자리를 넣어 주세요", Toast.LENGTH_SHORT).show(); return; }
+                dlg.dismiss();
+                Toast.makeText(this, "승인 보내는 중…", Toast.LENGTH_SHORT).show();
+                sendAdmin(a, true, p);
+            });
+            dlg.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> { dlg.dismiss(); sendAdmin(a, false, null); });
+        });
+        dlg.show();
+    }
+
+    private void sendAdmin(JSONObject a, boolean approve, String pin) {
+        new Thread(() -> {
+            String err = Commander.adminDecision(this, a, approve, pin);
+            h.post(() -> {
+                Toast.makeText(this, err != null ? err : approve
+                        ? "승인을 보냈어요. PC가 PIN을 확인한 뒤 실행하고 결과를 알려 줘요." : "거절했어요.", Toast.LENGTH_LONG).show();
+                if (err == null && !approve) {
+                    getSystemService(NotificationManager.class).cancel(Notifier.adminNotifId(a.optString("rid")));
+                }
+            });
+        }).start();
+    }
+
     private void showFull(JSONObject e) {
         JSONObject ask = openAsk(e);
         if (ask != null) { answerDialog(e, ask); return; }
+        JSONObject adm = openAdmin(e);
+        if (adm != null) { adminDialog(e, adm); return; }
         TextView t = text(Notifier.displayText(e.optString("message")), 14, TEXT, false);
         t.setTextIsSelectable(true);
         t.setPadding(dp(20), dp(8), dp(20), dp(8));

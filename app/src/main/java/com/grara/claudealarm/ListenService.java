@@ -188,6 +188,12 @@ public class ListenService extends Service {
             e.put("message", o.optString("message", ""));
             if (o.has("tags")) e.put("tags", o.getJSONArray("tags"));
             Prefs.setLastId(this, o.optString("id"));
+            // 관리자 요청이 끝났다는 표시가 붙은 결과 알림 → 그 요청 알림 닫기 (결과 알림은 그대로 보여 줌)
+            String doneRid = Commander.tag(e, "r");
+            if (!doneRid.isEmpty() && Notifier.hasTag(e, "admindone") && Commander.verifyNotification(this, e)) {
+                Prefs.markAskDone(this, "adm:" + doneRid);
+                getSystemService(android.app.NotificationManager.class).cancel(Notifier.adminNotifId(doneRid));
+            }
             // 알림으로 보이지 않는 PC 신호들 (서명이 맞을 때만 따름)
             String sys = Notifier.systemKind(e);
             if (sys != null) {

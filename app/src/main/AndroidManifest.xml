@@ -48,5 +48,6 @@
         <receiver android:name=".ReplyReceiver" android:exported="false" />
         <receiver android:name=".ToggleReceiver" android:exported="false" />
         <receiver android:name=".AnswerReceiver" android:exported="false" />
+        <receiver android:name=".AdminReceiver" android:exported="false" />
     </application>
 </manifest>

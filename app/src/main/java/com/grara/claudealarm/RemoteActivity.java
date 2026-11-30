@@ -17,6 +17,7 @@ import android.util.TypedValue;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -53,7 +54,9 @@ public class RemoteActivity extends Activity {
     private final LinkedBlockingDeque<JSONObject> queue = new LinkedBlockingDeque<>();
     private ScreenView screen;
     private TextView status;
-    private Button autoBtn, monBtn;
+    private Button autoBtn, monBtn, zoomBtn;
+    private static final float MAX_ZOOM = 8f;
+    private volatile float zoom = 1f;
     private volatile boolean running, auto = true, lanOk;
     private volatile String lanUrl;
     private volatile int mon = 0, mons = 1;
@@ -75,7 +78,7 @@ public class RemoteActivity extends Activity {
         status.setTextColor(0xFFCCCCCC);
         status.setTextSize(12);
         top.addView(status, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        monBtn = small("모니터 1", v -> { mon = (mon + 1) % Math.max(1, mons); updateMon(); requestFrame(); });
+        monBtn = small("모니터 1", v -> { mon = (mon + 1) % Math.max(1, mons); updateMon(); screen.resetZoom(); requestFrame(); });
         top.addView(monBtn);
         autoBtn = small("⏸ 멈춤", v -> { auto = !auto; autoBtn.setText(auto ? "⏸ 멈춤" : "▶ 자동"); if (auto) requestFrame(); });
         top.addView(autoBtn);
@@ -88,6 +91,10 @@ public class RemoteActivity extends Activity {
         HorizontalScrollView hs = new HorizontalScrollView(this);
         LinearLayout keys = new LinearLayout(this);
         keys.setPadding(dp(4), dp(4), dp(4), dp(4));
+        keys.addView(small("🔍＋", v -> screen.zoomStep(1.5f)));
+        keys.addView(small("🔍－", v -> screen.zoomStep(1 / 1.5f)));
+        zoomBtn = small("맞춤 (1.0배)", v -> screen.resetZoom());
+        keys.addView(zoomBtn);
         keys.addView(small("⌨ 글자", v -> typeText()));
         String[][] ks = {{"Enter", "enter"}, {"⌫", "backspace"}, {"Esc", "esc"}, {"Tab", "tab"},
                 {"Space", "space"}, {"↑", "up"}, {"↓", "down"}, {"←", "left"}, {"→", "right"},
@@ -162,6 +169,12 @@ public class RemoteActivity extends Activity {
 
     private void requestFrame() { queue.offer(json("type", "frame")); }
 
+    /** 확대한 뒤 더 선명한 화면을 받음 (밖에서는 무료 한도를 아끼려고 자동으로 요청하지 않음) */
+    private void sharpen() { if (lanOk) requestFrame(); }
+
+    /** 확대할수록 큰 해상도를 요청 (PC 원래 해상도보다 커지지는 않음) */
+    private int wantWidth(int base) { return Math.min(2560, Math.round(base * Math.max(1f, zoom))); }
+
     private void input(JSONObject in) {
         if (!lanOk && lanUrl == null) {
             Toast.makeText(this, "밖에서는 누를 때마다 무료 알림 한도(하루 250개)를 2개씩 써요", Toast.LENGTH_SHORT).show();
@@ -197,8 +210,8 @@ public class RemoteActivity extends Activity {
             if ("frame".equals(req.optString("type"))) queue.removeIf(r -> "frame".equals(r.optString("type")));
             try {
                 req.put("mon", mon);
-                req.put("w", Math.min(1600, Math.max(640, getResources().getDisplayMetrics().widthPixels)));
-                req.put("q", 50);
+                req.put("w", wantWidth(Math.min(1600, Math.max(640, getResources().getDisplayMetrics().widthPixels))));
+                req.put("q", zoom > 1.3f ? 65 : 50);
             } catch (Exception ignored) {}
             String u = lanUrl;
             if (u != null && lanTry(u, req)) continue;
@@ -212,7 +225,7 @@ public class RemoteActivity extends Activity {
             // 같은 와이파이가 아니거나 막혀 있음 → ntfy 로 한 장 (자동 반복 안 함)
             lanOk = false;
             JSONObject n = json("type", "frame".equals(req.optString("type")) ? "screen" : "input",
-                    "mon", mon, "w", 1024, "q", 45);
+                    "mon", mon, "w", wantWidth(1024), "q", zoom > 1.3f ? 55 : 45);
             try { if (req.has("in")) n.put("in", req.getJSONObject("in")); } catch (Exception ignored) {}
             setStatus("밖에서 연결 (ntfy) · 화면 받는 중… 한 번에 무료 한도 2개 사용"
                     + (u != null ? "\n같은 와이파이인데 안 되면 PC에서 '원격화면 허용' 파일을 실행해 주세요" : ""));
@@ -273,9 +286,12 @@ public class RemoteActivity extends Activity {
             mon = info.optInt("mon", mon);
             updateMon();
             screen.setBitmap(bm);
+            String sec = info.optString("secure");
+            String secMsg = sec.equals("uac") ? "\n⚠ PC에 관리자 확인 창(UAC)이 떠 있어요 · 보안 화면이라 폰에서 안 보이고 못 눌러요 (알림에서 '창 닫기'는 가능)"
+                    : sec.equals("locked") ? "\n🔒 PC가 잠겨 있어요 · 잠금 화면은 보안상 원격으로 풀 수 없어요" : "";
             status.setText((lan ? String.format(Locale.KOREA, "🟢 같은 와이파이 · %.1f장/초", fps)
                     : "🟠 밖에서 (ntfy) · 누를 때마다 한 장") + " · " + time
-                    + " · 탭=클릭, 두 번=더블, 길게=오른쪽");
+                    + " · 탭=클릭, 두 번=더블, 길게=오른쪽, 두 손가락=확대" + secMsg);
         });
     }
 
@@ -287,17 +303,46 @@ public class RemoteActivity extends Activity {
         private final RectF dst = new RectF();
         private final Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
         private final GestureDetector gd;
+        private final ScaleGestureDetector sd;
         private float scrollAcc;
+        private float panX, panY;       // 확대했을 때 가운데에서 밀어 놓은 거리
+        private float lastFx, lastFy;   // 두 손가락 가운데 (확대하면서 옮기기)
+        private boolean multi;          // 이번 터치에 손가락이 두 개 이상 닿았음 → 클릭/스크롤 안 함
 
         ScreenView(Context c) {
             super(c);
             setBackgroundColor(Color.BLACK);
+            sd = new ScaleGestureDetector(c, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                @Override public boolean onScaleBegin(ScaleGestureDetector d) {
+                    lastFx = d.getFocusX();
+                    lastFy = d.getFocusY();
+                    return true;
+                }
+                @Override public boolean onScale(ScaleGestureDetector d) {
+                    panX += d.getFocusX() - lastFx;
+                    panY += d.getFocusY() - lastFy;
+                    lastFx = d.getFocusX();
+                    lastFy = d.getFocusY();
+                    zoomTo(zoom * d.getScaleFactor(), lastFx, lastFy);
+                    return true;
+                }
+                @Override public void onScaleEnd(ScaleGestureDetector d) { sharpen(); }
+            });
+            sd.setQuickScaleEnabled(false); // 두 번 탭 = 더블클릭 이라서
             gd = new GestureDetector(c, new GestureDetector.SimpleOnGestureListener() {
                 @Override public boolean onDown(MotionEvent e) { scrollAcc = 0; return true; }
-                @Override public boolean onSingleTapConfirmed(MotionEvent e) { send("click", e); return true; }
-                @Override public boolean onDoubleTap(MotionEvent e) { send("dclick", e); return true; }
-                @Override public void onLongPress(MotionEvent e) { send("rclick", e); }
+                @Override public boolean onSingleTapConfirmed(MotionEvent e) { if (!multi) send("click", e); return true; }
+                @Override public boolean onDoubleTap(MotionEvent e) { if (!multi) send("dclick", e); return true; }
+                @Override public void onLongPress(MotionEvent e) { if (!multi) send("rclick", e); }
                 @Override public boolean onScroll(MotionEvent e1, MotionEvent e2, float dx, float dy) {
+                    if (multi) return true;
+                    if (zoom > 1.01f) {   // 확대 중에는 한 손가락 끌기 = 화면 옮기기
+                        panX -= dx;
+                        panY -= dy;
+                        layoutImage();
+                        invalidate();
+                        return true;
+                    }
                     scrollAcc += dy;
                     if (Math.abs(scrollAcc) > dp(40)) {
                         int notches = scrollAcc > 0 ? -1 : 1; // 손가락을 올리면 아래로
@@ -315,7 +360,47 @@ public class RemoteActivity extends Activity {
 
         void setBitmap(Bitmap b) {
             bm = b;
+            layoutImage();
             invalidate();
+        }
+
+        /** (fx, fy) 자리를 고정한 채로 확대 배율을 바꿈 */
+        void zoomTo(float z, float fx, float fy) {
+            z = Math.max(1f, Math.min(MAX_ZOOM, z));
+            layoutImage();
+            if (dst.width() > 0) {
+                float k = z / zoom;
+                float left = fx - (fx - dst.left) * k, top = fy - (fy - dst.top) * k;
+                float w = dst.width() * k, hh = dst.height() * k;
+                panX = left - (getWidth() - w) / 2;
+                panY = top - (getHeight() - hh) / 2;
+            }
+            zoom = z;
+            layoutImage();
+            invalidate();
+            if (zoomBtn != null) zoomBtn.setText(String.format(Locale.KOREA, "맞춤 (%.1f배)", zoom));
+        }
+
+        void zoomStep(float factor) {
+            zoomTo(zoom * factor, getWidth() / 2f, getHeight() / 2f);
+            sharpen();
+        }
+
+        void resetZoom() {
+            panX = panY = 0;
+            zoomTo(1f, getWidth() / 2f, getHeight() / 2f);
+        }
+
+        /** 그림이 놓일 자리 계산. 화면 밖으로 너무 밀리지 않게 제한 */
+        private void layoutImage() {
+            if (bm == null || getWidth() == 0 || getHeight() == 0) return;
+            float s = Math.min(getWidth() / (float) bm.getWidth(), getHeight() / (float) bm.getHeight()) * zoom;
+            float w = bm.getWidth() * s, hh = bm.getHeight() * s;
+            float mx = Math.max(0, (w - getWidth()) / 2), my = Math.max(0, (hh - getHeight()) / 2);
+            panX = Math.max(-mx, Math.min(mx, panX));
+            panY = Math.max(-my, Math.min(my, panY));
+            float left = (getWidth() - w) / 2 + panX, top = (getHeight() - hh) / 2 + panY;
+            dst.set(left, top, left + w, top + hh);
         }
 
         private JSONObject norm(MotionEvent e) {
@@ -332,13 +417,24 @@ public class RemoteActivity extends Activity {
             input(in);
         }
 
-        @Override public boolean onTouchEvent(MotionEvent e) { return gd.onTouchEvent(e) || super.onTouchEvent(e); }
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) multi = false;
+            sd.onTouchEvent(e);
+            if (e.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN && !multi) {
+                multi = true;
+                // 길게 누르기/탭 판정을 취소
+                MotionEvent cancel = MotionEvent.obtain(e);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                gd.onTouchEvent(cancel);
+                cancel.recycle();
+            }
+            if (!multi) gd.onTouchEvent(e);
+            return true;
+        }
 
         @Override protected void onDraw(Canvas c) {
             if (bm == null) return;
-            float s = Math.min(getWidth() / (float) bm.getWidth(), getHeight() / (float) bm.getHeight());
-            float w = bm.getWidth() * s, hh = bm.getHeight() * s;
-            dst.set((getWidth() - w) / 2, (getHeight() - hh) / 2, (getWidth() + w) / 2, (getHeight() + hh) / 2);
+            layoutImage();
             c.drawBitmap(bm, null, dst, p);
         }
     }

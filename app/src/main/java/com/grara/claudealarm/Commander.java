@@ -175,6 +175,61 @@ final class Commander {
         }
     }
 
+    /** 관리자 권한 요청 알림의 앱용 데이터 표시 (claude_admin_req.py 의 MARK 와 같아야 함) */
+    static final String ADMIN_MARK = "\n\n⟦ADMIN⟧";
+
+    /** PC 가 보낸(서명 맞는) 관리자 요청이면 {"rid","sha","salt","reason","cwd","cmd"}, 아니면 null */
+    static JSONObject parseAdmin(Context c, JSONObject e) {
+        String msg = e.optString("message");
+        int k = msg.indexOf(ADMIN_MARK);
+        if (k < 0 || !verifyNotification(c, e)) return null;
+        try {
+            JSONObject a = new JSONObject(msg.substring(k + ADMIN_MARK.length()));
+            return a.optString("rid").matches("[0-9a-f]{16}") && a.optString("sha").matches("[0-9a-f]{64}") ? a : null;
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    /**
+     * PIN 증명 = HMAC(PBKDF2(PIN, salt+서명키, 150000), rid|명령해시|approve).
+     * PC 관리자 도우미(admin_helper.ps1)가 같은 계산으로 확인. PIN 자체는 보내지 않음.
+     */
+    static String adminProof(Context c, String rid, String sha, String salt, String pin) throws Exception {
+        javax.crypto.SecretKeyFactory f = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+        byte[] saltB = (salt + Prefs.secret(c)).getBytes(StandardCharsets.UTF_8);
+        byte[] key = f.generateSecret(new javax.crypto.spec.PBEKeySpec(pin.toCharArray(), saltB, 150000, 256)).getEncoded();
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(key, "HmacSHA256"));
+        return hex(mac.doFinal((rid + "|" + sha + "|approve").getBytes(StandardCharsets.UTF_8)));
+    }
+
+    /** 관리자 요청 승인(PIN 필요)/거절 (백그라운드 스레드에서). 성공하면 null */
+    static String adminDecision(Context c, JSONObject admin, boolean approve, String pin) {
+        try {
+            JSONObject p = new JSONObject();
+            p.put("type", "admin");
+            p.put("r", admin.optString("rid"));
+            p.put("d", approve ? "approve" : "deny");
+            p.put("proof", approve ? adminProof(c, admin.optString("rid"), admin.optString("sha"),
+                    admin.optString("salt"), pin) : "");
+            return publish(c, p);
+        } catch (Exception ex) {
+            return "보내기 실패: " + ex.getMessage();
+        }
+    }
+
+    /** PC 에 떠 있는 관리자 확인 창(UAC) 닫기(=거절). 성공하면 null */
+    static String uacCancel(Context c) {
+        try {
+            JSONObject p = new JSONObject();
+            p.put("type", "uac_cancel");
+            return publish(c, p);
+        } catch (Exception ex) {
+            return "보내기 실패: " + ex.getMessage();
+        }
+    }
+
     /** 열려 있는 모든 클로드 창에 공지 (백그라운드 스레드에서). 성공하면 null */
     static String broadcast(Context c, String text) {
         try {

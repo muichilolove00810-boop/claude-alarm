@@ -94,18 +94,27 @@ final class Notifier {
         if (t != null) for (int i = 0; i < t.length(); i++) {
             String s = t.optString(i);
             if (s.equals("fail") || s.equals("wait") || s.equals("test") || s.equals("done") || s.equals("ack")
-                    || s.equals("ask")) return s;
+                    || s.equals("ask") || s.equals("admin") || s.equals("uac")) return s;
         }
         return "done";
     }
 
     /** 질문 알림 뒤에 붙은 앱용 데이터(⟦ASK⟧ JSON)를 뺀, 사람이 읽는 부분 */
     static String displayText(String msg) {
-        int k = msg == null ? -1 : msg.indexOf(Commander.ASK_MARK);
-        return k >= 0 ? msg.substring(0, k) : (msg == null ? "" : msg);
+        if (msg == null) return "";
+        int k = msg.indexOf("\n\n⟦");  // ⟦ASK⟧ / ⟦ADMIN⟧ 뒤는 앱용 데이터
+        return k >= 0 ? msg.substring(0, k) : msg;
     }
 
     static int askNotifId(String qid) { return ("ask:" + qid).hashCode(); }
+    static int adminNotifId(String rid) { return ("admin:" + rid).hashCode(); }
+    static final int UAC_NOTIF_ID = 3;
+
+    static boolean hasTag(JSONObject e, String tag) {
+        JSONArray t = e.optJSONArray("tags");
+        if (t != null) for (int i = 0; i < t.length(); i++) if (tag.equals(t.optString(i))) return true;
+        return false;
+    }
 
     /** 알림/기록에 넣지 않는 시스템 메시지 종류 (없으면 null) */
     static String systemKind(JSONObject e) {
@@ -124,6 +133,8 @@ final class Notifier {
             case "test": return "🔔";
             case "ack": return "📨";
             case "ask": return "❓";
+            case "admin": return "🛡";
+            case "uac": return "⚠";
             default: return "✅";
         }
     }
@@ -142,6 +153,11 @@ final class Notifier {
             JSONObject ask = Commander.parseAsk(c, e);
             if (ask != null) { showAsk(c, e, ask); return; }
         }
+        if (kind.equals("admin")) {
+            JSONObject admin = Commander.parseAdmin(c, e);
+            if (admin != null) { showAdmin(c, e, admin); return; }
+        }
+        if (kind.equals("uac") && Commander.verifyNotification(c, e)) { showUac(c, e); return; }
         String title = emoji(kind) + " " + e.optString("title", "클로드");
         String msg = displayText(e.optString("message", ""));
         Notification.Builder b = new Notification.Builder(c, kind.equals("wait") ? CH_WAIT : CH_DONE)
@@ -203,6 +219,54 @@ final class Notifier {
                     "답하기", openApp(c, e.optString("id"))).build());
         }
         c.getSystemService(NotificationManager.class).notify(nid, b.build());
+    }
+
+    /** 관리자 권한 요청: 승인은 PIN 이 필요해서 앱 화면에서, 거절은 알림에서 바로 */
+    private static void showAdmin(Context c, JSONObject e, JSONObject admin) {
+        String rid = admin.optString("rid");
+        String title = "🛡 " + e.optString("title", "관리자 권한 요청");
+        String body = "이유: " + admin.optString("reason", "(없음)") + "\n폴더: " + admin.optString("cwd")
+                + "\n\n명령:\n" + admin.optString("cmd");
+        Intent deny = new Intent(c, AdminReceiver.class).setAction("deny").putExtra("id", e.optString("id"));
+        Notification n = new Notification.Builder(c, CH_WAIT)
+                .setSmallIcon(R.drawable.ic_notify)
+                .setColor(0xFFD97757)
+                .setContentTitle(title)
+                .setContentText("이유: " + admin.optString("reason", "(없음)"))
+                .setStyle(new Notification.BigTextStyle().bigText(body).setBigContentTitle(title))
+                .setWhen(e.optLong("time", System.currentTimeMillis() / 1000) * 1000)
+                .setShowWhen(true)
+                .setAutoCancel(true)
+                .setCategory(Notification.CATEGORY_MESSAGE)
+                .setContentIntent(openApp(c, e.optString("id")))
+                .addAction(new Notification.Action.Builder(Icon.createWithResource(c, R.drawable.ic_notify),
+                        "검토·승인 (PIN)", openApp(c, e.optString("id"))).build())
+                .addAction(new Notification.Action.Builder(Icon.createWithResource(c, R.drawable.ic_notify), "거절",
+                        PendingIntent.getBroadcast(c, ("deny" + rid).hashCode(), deny,
+                                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)).build())
+                .build();
+        c.getSystemService(NotificationManager.class).notify(adminNotifId(rid), n);
+    }
+
+    /** 다른 프로그램이 PC 에 관리자 확인 창(UAC)을 띄움: 폰에서는 '예'를 못 누르니 닫기(거절)와 화면 보기만 */
+    private static void showUac(Context c, JSONObject e) {
+        String title = "⚠ " + e.optString("title", "PC 관리자 확인 창");
+        Intent close = new Intent(c, AdminReceiver.class).setAction("uac_cancel");
+        Intent screen = new Intent(c, RemoteActivity.class).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Notification n = new Notification.Builder(c, CH_WAIT)
+                .setSmallIcon(R.drawable.ic_notify)
+                .setColor(0xFFD97757)
+                .setContentTitle(title)
+                .setContentText("폰에서 '예'는 못 눌러요 · 닫기(거절)만 가능")
+                .setStyle(new Notification.BigTextStyle().bigText(displayText(e.optString("message"))).setBigContentTitle(title))
+                .setAutoCancel(true)
+                .setContentIntent(openApp(c, e.optString("id")))
+                .addAction(new Notification.Action.Builder(Icon.createWithResource(c, R.drawable.ic_notify), "창 닫기(거절)",
+                        PendingIntent.getBroadcast(c, 11, close, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)).build())
+                .addAction(new Notification.Action.Builder(Icon.createWithResource(c, R.drawable.ic_notify), "화면 보기",
+                        PendingIntent.getActivity(c, 12, screen, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)).build())
+                .build();
+        c.getSystemService(NotificationManager.class).notify(UAC_NOTIF_ID, n);
     }
 
     /** 알림에서 바로 "이어서 명령" 입력 */
