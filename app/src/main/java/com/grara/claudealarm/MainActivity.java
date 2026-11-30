@@ -270,12 +270,14 @@ public class MainActivity extends Activity {
             String kind = Notifier.kind(e);
             LinearLayout top = new LinearLayout(this);
             top.setGravity(Gravity.CENTER_VERTICAL);
-            TextView title = text(Notifier.emoji(kind) + " " + e.optString("title"), 15, TEXT, true);
+            boolean canAnswer = openAsk(e) != null;
+            TextView title = text(Notifier.emoji(kind) + " " + e.optString("title")
+                    + (canAnswer ? "  👉 눌러서 답하기" : ""), 15, canAnswer ? ACCENT : TEXT, true);
             top.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
             top.addView(text(fmt.format(new Date(e.optLong("time") * 1000)), 12, SUB, false));
             item.addView(top);
 
-            TextView body = text(e.optString("message"), 13, 0xFF4A4740, false);
+            TextView body = text(Notifier.displayText(e.optString("message")), 13, 0xFF4A4740, false);
             body.setMaxLines(4);
             body.setEllipsize(android.text.TextUtils.TruncateAt.END);
             body.setPadding(0, dp(6), 0, 0);
@@ -286,8 +288,102 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 아직 답할 수 있는 질문이면 그 데이터, 아니면 null (25분 넘은 질문은 PC 쪽에서 이미 닫힘) */
+    private JSONObject openAsk(JSONObject e) {
+        if (!Notifier.kind(e).equals("ask")) return null;
+        JSONObject ask = Commander.parseAsk(this, e);
+        if (ask == null || Prefs.isAskDone(this, ask.optString("qid"))) return null;
+        if (System.currentTimeMillis() / 1000 - e.optLong("time") > 25 * 60) return null;
+        return ask;
+    }
+
+    /** 클로드 질문에 답하는 창: 질문마다 선택지(한 개/여러 개) + 직접 입력 */
+    private void answerDialog(JSONObject e, JSONObject ask) {
+        String qid = ask.optString("qid");
+        JSONArray qs = ask.optJSONArray("qs");
+        if (qs == null) return;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(8));
+        List<Runnable> collectors = new ArrayList<>();
+        JSONArray answers = new JSONArray();
+        boolean[] missing = new boolean[1];
+
+        for (int i = 0; i < qs.length(); i++) {
+            JSONObject q = qs.optJSONObject(i);
+            if (q == null) continue;
+            boolean multi = q.optBoolean("m");
+            String head = q.optString("h");
+            TextView qt = text((head.isEmpty() ? "" : "[" + head + "] ") + q.optString("q")
+                    + (multi ? "  (여러 개 선택 가능)" : ""), 15, TEXT, true);
+            qt.setPadding(0, i == 0 ? 0 : dp(14), 0, dp(4));
+            box.addView(qt);
+            JSONArray opts = q.optJSONArray("o");
+            List<android.widget.CompoundButton> buttons = new ArrayList<>();
+            android.widget.RadioGroup group = multi ? null : new android.widget.RadioGroup(this);
+            for (int j = 0; opts != null && j < opts.length(); j++) {
+                JSONObject o = opts.optJSONObject(j);
+                String label = o.optString("l");
+                String desc = o.optString("d");
+                android.widget.CompoundButton cb = multi ? new CheckBox(this) : new android.widget.RadioButton(this);
+                cb.setText(desc.isEmpty() ? label : label + "\n" + desc);
+                cb.setTextColor(TEXT);
+                cb.setTag(label);
+                cb.setId(View.generateViewId());
+                cb.setPadding(0, dp(4), 0, dp(4));
+                buttons.add(cb);
+                if (group != null) group.addView(cb); else box.addView(cb);
+            }
+            if (group != null) box.addView(group);
+            EditText other = new EditText(this);
+            other.setHint("직접 입력 (선택한 답 대신/추가로)");
+            other.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+            box.addView(other);
+            final String question = q.optString("q");
+            collectors.add(() -> {
+                try {
+                    JSONArray sel = new JSONArray();
+                    for (android.widget.CompoundButton b : buttons) if (b.isChecked()) sel.put(b.getTag());
+                    String o = other.getText().toString().trim();
+                    if (sel.length() == 0 && o.isEmpty()) missing[0] = true;
+                    answers.put(new JSONObject().put("q", question).put("sel", sel).put("other", o));
+                } catch (Exception ignored) {}
+            });
+        }
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("❓ " + e.optString("title"))
+                .setView(sv)
+                .setPositiveButton("답 보내기", null)
+                .setNegativeButton("닫기", null)
+                .create();
+        dlg.setOnShowListener(x -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            missing[0] = false;
+            while (answers.length() > 0) answers.remove(0);
+            for (Runnable r : collectors) r.run();
+            if (missing[0]) {
+                Toast.makeText(this, "모든 질문에 답을 골라 주세요", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            dlg.dismiss();
+            new Thread(() -> {
+                String err = Commander.answer(this, qid, answers);
+                h.post(() -> {
+                    Toast.makeText(this, err == null ? "답을 보냈어요. 클로드가 이어서 작업해요." : err,
+                            Toast.LENGTH_LONG).show();
+                    getSystemService(NotificationManager.class).cancel(Notifier.askNotifId(qid));
+                    refreshList();
+                });
+            }).start();
+        }));
+        dlg.show();
+    }
+
     private void showFull(JSONObject e) {
-        TextView t = text(e.optString("message"), 14, TEXT, false);
+        JSONObject ask = openAsk(e);
+        if (ask != null) { answerDialog(e, ask); return; }
+        TextView t = text(Notifier.displayText(e.optString("message")), 14, TEXT, false);
         t.setTextIsSelectable(true);
         t.setPadding(dp(20), dp(8), dp(20), dp(8));
         ScrollView sv = new ScrollView(this);
@@ -305,7 +401,7 @@ public class MainActivity extends Activity {
         b
                 .setNeutralButton("복사", (d, w) -> {
                     getSystemService(ClipboardManager.class)
-                            .setPrimaryClip(ClipData.newPlainText("claude", e.optString("message")));
+                            .setPrimaryClip(ClipData.newPlainText("claude", Notifier.displayText(e.optString("message"))));
                     Toast.makeText(this, "복사했어요", Toast.LENGTH_SHORT).show();
                 })
                 .show();

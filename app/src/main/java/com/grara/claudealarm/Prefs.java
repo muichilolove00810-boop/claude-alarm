@@ -61,6 +61,25 @@ final class Prefs {
         e.apply();
     }
 
+    /** 이미 답했거나 닫힌 질문 번호 (최근 100개) */
+    static synchronized void markAskDone(Context c, String qid) {
+        try {
+            JSONArray a = new JSONArray(sp(c).getString("ask_done", "[]"));
+            for (int i = 0; i < a.length(); i++) if (qid.equals(a.optString(i))) return;
+            JSONArray b = new JSONArray().put(qid);
+            for (int i = 0; i < a.length() && i < 99; i++) b.put(a.optString(i));
+            sp(c).edit().putString("ask_done", b.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    static synchronized boolean isAskDone(Context c, String qid) {
+        try {
+            JSONArray a = new JSONArray(sp(c).getString("ask_done", "[]"));
+            for (int i = 0; i < a.length(); i++) if (qid.equals(a.optString(i))) return true;
+        } catch (Exception ignored) {}
+        return false;
+    }
+
     /** 알림 받기 켜짐/꺼짐 (꺼져 있으면 소리·팝업 없이 기록만 남김) */
     static boolean alertsOn(Context c) { return sp(c).getBoolean("alerts_on", true); }
     static void setAlertsOn(Context c, boolean on) { sp(c).edit().putBoolean("alerts_on", on).commit(); }

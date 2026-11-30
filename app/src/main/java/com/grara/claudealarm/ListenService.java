@@ -198,6 +198,15 @@ public class ListenService extends Service {
                         if (cb != null) main.post(cb);
                     } else if (sys.equals("update")) {
                         Updater.checkIfDue(this, 0);
+                    } else if (sys.equals("askdone")) {
+                        // PC 에서 답했거나 폰 답이 전달됨 → 질문 알림 닫기
+                        String qid = Commander.tag(e, "q");
+                        if (!qid.isEmpty()) {
+                            Prefs.markAskDone(this, qid);
+                            getSystemService(android.app.NotificationManager.class).cancel(Notifier.askNotifId(qid));
+                            Runnable cb = onNewMessage;
+                            if (cb != null) main.post(cb);
+                        }
                     }
                 }
                 return;

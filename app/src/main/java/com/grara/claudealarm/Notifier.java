@@ -93,17 +93,26 @@ final class Notifier {
         JSONArray t = e.optJSONArray("tags");
         if (t != null) for (int i = 0; i < t.length(); i++) {
             String s = t.optString(i);
-            if (s.equals("fail") || s.equals("wait") || s.equals("test") || s.equals("done") || s.equals("ack")) return s;
+            if (s.equals("fail") || s.equals("wait") || s.equals("test") || s.equals("done") || s.equals("ack")
+                    || s.equals("ask")) return s;
         }
         return "done";
     }
+
+    /** 질문 알림 뒤에 붙은 앱용 데이터(⟦ASK⟧ JSON)를 뺀, 사람이 읽는 부분 */
+    static String displayText(String msg) {
+        int k = msg == null ? -1 : msg.indexOf(Commander.ASK_MARK);
+        return k >= 0 ? msg.substring(0, k) : (msg == null ? "" : msg);
+    }
+
+    static int askNotifId(String qid) { return ("ask:" + qid).hashCode(); }
 
     /** 알림/기록에 넣지 않는 시스템 메시지 종류 (없으면 null) */
     static String systemKind(JSONObject e) {
         JSONArray t = e.optJSONArray("tags");
         if (t != null) for (int i = 0; i < t.length(); i++) {
             String s = t.optString(i);
-            if (s.equals("sessions") || s.equals("update")) return s;
+            if (s.equals("sessions") || s.equals("update") || s.equals("askdone")) return s;
         }
         return null;
     }
@@ -114,6 +123,7 @@ final class Notifier {
             case "wait": return "⏳";
             case "test": return "🔔";
             case "ack": return "📨";
+            case "ask": return "❓";
             default: return "✅";
         }
     }
@@ -128,8 +138,12 @@ final class Notifier {
 
     static void show(Context c, JSONObject e) {
         String kind = kind(e);
+        if (kind.equals("ask")) {
+            JSONObject ask = Commander.parseAsk(c, e);
+            if (ask != null) { showAsk(c, e, ask); return; }
+        }
         String title = emoji(kind) + " " + e.optString("title", "클로드");
-        String msg = e.optString("message", "");
+        String msg = displayText(e.optString("message", ""));
         Notification.Builder b = new Notification.Builder(c, kind.equals("wait") ? CH_WAIT : CH_DONE)
                 .setSmallIcon(R.drawable.ic_notify)
                 .setColor(0xFFD97757)
@@ -144,6 +158,51 @@ final class Notifier {
         Commander.Target t = Commander.target(c, e);
         if (t != null && Commander.ready(c) && !kind.equals("ack")) b.addAction(replyAction(c, e, t));
         c.getSystemService(NotificationManager.class).notify(e.optString("id").hashCode(), b.build());
+    }
+
+    /**
+     * 클로드 질문 알림. 질문 1개·한 개만 고르기·선택지 3개 이하면 알림에서 바로 고를 수 있게 버튼을 달고,
+     * 아니면 "답하기" 버튼으로 앱의 답변 창을 연다.
+     */
+    private static void showAsk(Context c, JSONObject e, JSONObject ask) {
+        String qid = ask.optString("qid");
+        JSONArray qs = ask.optJSONArray("qs");
+        if (qs == null || qs.length() == 0) return;
+        JSONObject q0 = qs.optJSONObject(0);
+        String title = "❓ " + e.optString("title", "클로드 질문");
+        String body = displayText(e.optString("message", ""));
+        String first = q0 == null ? "" : q0.optString("q");
+        Notification.Builder b = new Notification.Builder(c, CH_WAIT)
+                .setSmallIcon(R.drawable.ic_notify)
+                .setColor(0xFFD97757)
+                .setContentTitle(title)
+                .setContentText(first)
+                .setStyle(new Notification.BigTextStyle().bigText(body).setBigContentTitle(title))
+                .setWhen(e.optLong("time", System.currentTimeMillis() / 1000) * 1000)
+                .setShowWhen(true)
+                .setAutoCancel(true)
+                .setCategory(Notification.CATEGORY_MESSAGE)
+                .setContentIntent(openApp(c, e.optString("id")));
+        JSONArray opts = q0 == null ? null : q0.optJSONArray("o");
+        boolean quick = qs.length() == 1 && q0 != null && !q0.optBoolean("m") && opts != null
+                && opts.length() > 0 && opts.length() <= 3;
+        int nid = askNotifId(qid);
+        if (quick) {
+            for (int i = 0; i < opts.length(); i++) {
+                String label = opts.optJSONObject(i).optString("l");
+                Intent it = new Intent(c, AnswerReceiver.class)
+                        .putExtra("qid", qid).putExtra("question", first).putExtra("label", label)
+                        .putExtra("notif_id", nid);
+                PendingIntent pi = PendingIntent.getBroadcast(c, (qid + i).hashCode(), it,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                b.addAction(new Notification.Action.Builder(Icon.createWithResource(c, R.drawable.ic_notify),
+                        label.length() > 20 ? label.substring(0, 20) + "…" : label, pi).build());
+            }
+        } else {
+            b.addAction(new Notification.Action.Builder(Icon.createWithResource(c, R.drawable.ic_notify),
+                    "답하기", openApp(c, e.optString("id"))).build());
+        }
+        c.getSystemService(NotificationManager.class).notify(nid, b.build());
     }
 
     /** 알림에서 바로 "이어서 명령" 입력 */

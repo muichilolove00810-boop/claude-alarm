@@ -141,6 +141,40 @@ final class Commander {
     /** 목록을 받은 시각 (초, 없으면 0) */
     static long liveTime(Context c) { return Prefs.liveSessions(c).optLong("time", 0); }
 
+    /** 질문 알림 메시지에서 앱용 데이터가 시작되는 표시 (claude_alarm.py 의 ASK_MARK 와 같아야 함) */
+    static final String ASK_MARK = "\n\n⟦ASK⟧";
+
+    /** PC 가 보낸(서명 맞는) 질문 알림이면 {"qid", "qs":[{q,h,m,o:[{l,d}]}]}, 아니면 null */
+    static JSONObject parseAsk(Context c, JSONObject e) {
+        String msg = e.optString("message");
+        int k = msg.indexOf(ASK_MARK);
+        if (k < 0 || !verifyNotification(c, e)) return null;
+        try {
+            JSONObject a = new JSONObject(msg.substring(k + ASK_MARK.length()));
+            return a.optString("qid").matches("[0-9a-f]{16}") ? a : null;
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    /**
+     * 질문 답 보내기 (백그라운드 스레드에서). answers = [{"q": 질문, "sel": [라벨...], "other": "직접 입력"}]
+     * 성공하면 null
+     */
+    static String answer(Context c, String qid, JSONArray answers) {
+        try {
+            JSONObject p = new JSONObject();
+            p.put("type", "answer");
+            p.put("q", qid);
+            p.put("answers", answers);
+            String err = publish(c, p);
+            if (err == null) Prefs.markAskDone(c, qid);
+            return err;
+        } catch (Exception ex) {
+            return "보내기 실패: " + ex.getMessage();
+        }
+    }
+
     /** 열려 있는 모든 클로드 창에 공지 (백그라운드 스레드에서). 성공하면 null */
     static String broadcast(Context c, String text) {
         try {
