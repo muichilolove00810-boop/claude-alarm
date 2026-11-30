@@ -192,10 +192,30 @@ public class ListenService extends Service {
             String sys = Notifier.systemKind(e);
             if (sys != null) {
                 if (Commander.verifyNotification(this, e)) {
-                    if (sys.equals("sessions")) {
+                    if (sys.equals("screen")) {
+                        // 밖에서 받은 PC 화면: 첨부를 내려받아 복호화
+                        JSONObject att = o.optJSONObject("attachment");
+                        final String url = att == null ? "" : att.optString("url");
+                        final JSONObject info = new JSONObject(e.optString("message", "{}"));
+                        if (!url.isEmpty() && RemoteActivity.current != null) {
+                            new Thread(() -> {
+                                try {
+                                    java.net.HttpURLConnection hc = (java.net.HttpURLConnection) new URL(url).openConnection();
+                                    hc.setConnectTimeout(15000);
+                                    hc.setReadTimeout(30000);
+                                    byte[] blob;
+                                    try (java.io.InputStream in = hc.getInputStream()) { blob = RemoteActivity.readAll(in); }
+                                    hc.disconnect();
+                                    RemoteActivity.onNtfyFrame(this, RemoteCrypto.decrypt(Prefs.secret(this), blob), info);
+                                } catch (Exception ignored) {}
+                            }).start();
+                        }
+                    } else if (sys.equals("sessions")) {
                         Prefs.setLiveSessions(this, e.optString("message"));
                         Runnable cb = onSessions;
                         if (cb != null) main.post(cb);
+                        RemoteActivity ra = RemoteActivity.current;
+                        if (ra != null) main.post(ra::onLanInfo);
                     } else if (sys.equals("update")) {
                         Updater.checkIfDue(this, 0);
                     } else if (sys.equals("askdone")) {

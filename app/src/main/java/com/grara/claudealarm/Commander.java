@@ -223,26 +223,35 @@ final class Commander {
         }
     }
 
+    /** v/ts/nonce 를 붙이고 서명한 {"p": payload, "sig": hex} 문자열 (ntfy 명령과 같은 와이파이 요청 공용) */
+    static String envelope(Context c, JSONObject p) throws Exception {
+        byte[] nb = new byte[12];
+        new SecureRandom().nextBytes(nb);
+        p.put("v", 1);
+        p.put("ts", System.currentTimeMillis() / 1000);
+        p.put("nonce", hex(nb));
+        String payload = p.toString();
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(Prefs.secret(c).getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        String sig = hex(mac.doFinal(payload.getBytes(StandardCharsets.UTF_8)));
+        JSONObject env = new JSONObject();
+        env.put("p", payload);
+        env.put("sig", sig);
+        return env.toString();
+    }
+
+    /** 밖에서 원격 화면: ntfy 로 화면 한 장 요청 / 입력 후 한 장 (무료 한도 사용) */
+    static String remoteViaNtfy(Context c, JSONObject p) { return publish(c, p); }
+
     /** v/ts/nonce 를 붙여 서명하고 명령 토픽에 올림. 성공하면 null */
     private static String publish(Context c, JSONObject p) {
         try {
             if (!ready(c)) return "명령 토픽/키가 설정되지 않았어요 ('연결 설정')";
-            byte[] nb = new byte[12];
-            new SecureRandom().nextBytes(nb);
-            p.put("v", 1);
-            p.put("ts", System.currentTimeMillis() / 1000);
-            p.put("nonce", hex(nb));
-            String payload = p.toString();
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(Prefs.secret(c).getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            String sig = hex(mac.doFinal(payload.getBytes(StandardCharsets.UTF_8)));
-            JSONObject env = new JSONObject();
-            env.put("p", payload);
-            env.put("sig", sig);
+            String envStr = envelope(c, p);
 
             JSONObject o = new JSONObject();
             o.put("topic", Prefs.cmdTopic(c));
-            o.put("message", env.toString());
+            o.put("message", envStr);
             HttpURLConnection h = (HttpURLConnection) new URL(Prefs.server(c) + "/").openConnection();
             h.setRequestMethod("POST");
             h.setDoOutput(true);

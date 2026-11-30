@@ -112,7 +112,7 @@ final class Notifier {
         JSONArray t = e.optJSONArray("tags");
         if (t != null) for (int i = 0; i < t.length(); i++) {
             String s = t.optString(i);
-            if (s.equals("sessions") || s.equals("update") || s.equals("askdone")) return s;
+            if (s.equals("sessions") || s.equals("update") || s.equals("askdone") || s.equals("screen")) return s;
         }
         return null;
     }

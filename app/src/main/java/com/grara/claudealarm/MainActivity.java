@@ -188,6 +188,13 @@ public class MainActivity extends Activity {
                 new LinearLayout.LayoutParams(0, dp(52), 1f));
         root.addView(row0);
 
+        LinearLayout rowR = new LinearLayout(this);
+        rowR.setPadding(0, dp(8), 0, 0);
+        rowR.addView(button("🖥 PC 화면 보기 · 조종", true,
+                v -> startActivity(new Intent(this, RemoteActivity.class))),
+                new LinearLayout.LayoutParams(0, dp(52), 1f));
+        root.addView(rowR);
+
         LinearLayout row1 = new LinearLayout(this);
         row1.setPadding(0, dp(8), 0, 0);
         row1.addView(button("테스트 알림", false, v -> sendTest()), weight());
