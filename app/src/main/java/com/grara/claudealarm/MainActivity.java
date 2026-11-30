@@ -195,6 +195,12 @@ public class MainActivity extends Activity {
                 new LinearLayout.LayoutParams(0, dp(52), 1f));
         root.addView(rowR);
 
+        LinearLayout rowP = new LinearLayout(this);
+        rowP.setPadding(0, dp(8), 0, 0);
+        rowP.addView(button("⏻ PC 전원 (절전 · 깨우기 · 화면)", false, v -> powerMenu()),
+                new LinearLayout.LayoutParams(0, dp(48), 1f));
+        root.addView(rowP);
+
         LinearLayout row1 = new LinearLayout(this);
         row1.setPadding(0, dp(8), 0, 0);
         row1.addView(button("테스트 알림", false, v -> sendTest()), weight());
@@ -771,6 +777,60 @@ public class MainActivity extends Activity {
             });
         });
         dlg.show();
+    }
+
+    private void powerMenu() {
+        if (!Commander.ready(this)) {
+            Toast.makeText(this, "먼저 '연결 설정'에서 명령 토픽과 서명 키를 넣어 주세요", Toast.LENGTH_LONG).show();
+            return;
+        }
+        new Thread(() -> Commander.requestList(this)).start(); // 최신 PC 주소/작업 중 창 정보
+        String[] items = {"⚡ PC 깨우기", "💤 절전 · 5분마다 명령 확인", "💤 절전 · 15분마다 명령 확인 (추천)",
+                "💤 절전 · 60분마다 명령 확인", "💤 절전 · 확인 안 함 (키보드/신호로만 깨움)",
+                "🖥 화면만 끄기 (PC는 켜 둠)", "🖥 화면 켜기"};
+        new AlertDialog.Builder(this)
+                .setTitle("⏻ PC 전원")
+                .setItems(items, (d, i) -> {
+                    if (i == 0) wakePc();
+                    else if (i >= 1 && i <= 4) confirmSleep(new int[]{5, 15, 60, 0}[i - 1]);
+                    else sendPower(i == 5 ? "screen_off" : "screen_on", 0, "보냈어요");
+                })
+                .setNegativeButton("닫기", null)
+                .show();
+    }
+
+    private void confirmSleep(int every) {
+        int busy = 0;
+        for (Commander.Live s : Commander.liveSessions(this)) if ("busy".equals(s.status)) busy++;
+        String msg = (every > 0
+                ? "PC가 잠들고, " + every + "분마다 잠깐 깨어나 폰 명령을 확인해요.\n'깨우기'를 누르면 늦어도 " + every
+                + "분 안에 켜져요. (PC에 전원 어댑터가 꽂혀 있어야 해요)"
+                : "PC가 잠들어요. 예약 깨우기가 없어서, 깨우기 신호가 안 먹히면 PC 앞에서 키보드를 눌러야 해요.")
+                + (busy > 0 ? "\n\n⚠ 지금 작업 중인 클로드 창이 " + busy + "개 있어요. 절전 동안 멈춰요." : "");
+        new AlertDialog.Builder(this)
+                .setTitle("💤 PC를 절전할까요?")
+                .setMessage(msg)
+                .setPositiveButton("절전", (d, w) -> sendPower("sleep", every, "절전 명령을 보냈어요"))
+                .setNegativeButton("취소", null)
+                .show();
+    }
+
+    private void sendPower(String op, int every, String okText) {
+        new Thread(() -> {
+            String err = Commander.power(this, op, every);
+            h.post(() -> Toast.makeText(this, err == null ? okText : err, Toast.LENGTH_LONG).show());
+        }).start();
+    }
+
+    /** 즉시 깨우기 신호 + 예약 확인 때 읽을 깨우기 명령 */
+    private void wakePc() {
+        new Thread(() -> {
+            int n = Commander.wakeOnLan(this);
+            String err = Commander.power(this, "wake", 0);
+            h.post(() -> Toast.makeText(this, err != null ? err
+                    : "깨우기를 보냈어요." + (n > 0 ? " 바로 안 켜지면" : "")
+                    + " 다음 확인 시간에 켜지고, '켜져 있어요' 알림이 와요.", Toast.LENGTH_LONG).show());
+        }).start();
     }
 
     private void confirmClear() {

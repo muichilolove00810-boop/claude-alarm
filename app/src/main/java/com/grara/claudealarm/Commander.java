@@ -230,6 +230,65 @@ final class Commander {
         }
     }
 
+    /** PC 전원: op = sleep(every 분마다 확인, 0=안 함) / wake / screen_off / screen_on. 성공하면 null */
+    static String power(Context c, String op, int every) {
+        try {
+            JSONObject p = new JSONObject();
+            p.put("type", "power");
+            p.put("op", op);
+            p.put("every", every);
+            return publish(c, p);
+        } catch (Exception ex) {
+            return "보내기 실패: " + ex.getMessage();
+        }
+    }
+
+    /**
+     * 깨우기 신호(Wake-on-LAN 매직 패킷)를 같은 네트워크에 보냄. 백그라운드 스레드에서.
+     * PC 주소(MAC)는 마지막으로 받은 목록에 들어 있음. 보낸 MAC 개수를 돌려줌.
+     */
+    static int wakeOnLan(Context c) {
+        JSONObject info = Prefs.liveSessions(c);
+        JSONArray macs = info.optJSONArray("mac");
+        if (macs == null) return 0;
+        List<String> targets = new ArrayList<>();
+        targets.add("255.255.255.255");
+        JSONArray lan = info.optJSONArray("lan");
+        if (lan != null && lan.length() > 0) {
+            String ip = lan.optString(0).split(":")[0];
+            int k = ip.lastIndexOf('.');
+            if (k > 0) {
+                targets.add(ip.substring(0, k) + ".255");
+                targets.add(ip);
+            }
+        }
+        int sent = 0;
+        try (java.net.DatagramSocket s = new java.net.DatagramSocket()) {
+            s.setBroadcast(true);
+            for (int i = 0; i < macs.length(); i++) {
+                String[] parts = macs.optString(i).split("[-:]");
+                if (parts.length != 6) continue;
+                byte[] packet = new byte[102];
+                for (int j = 0; j < 6; j++) packet[j] = (byte) 0xFF;
+                for (int j = 6; j < 102; j++) packet[j] = (byte) Integer.parseInt(parts[(j - 6) % 6], 16);
+                boolean ok = false;
+                for (int round = 0; round < 3; round++) {
+                    for (String host : targets) {
+                        for (int port : new int[]{9, 7}) {
+                            try {
+                                s.send(new java.net.DatagramPacket(packet, packet.length,
+                                        java.net.InetAddress.getByName(host), port));
+                                ok = true;
+                            } catch (Exception ignored) {}
+                        }
+                    }
+                }
+                if (ok) sent++;
+            }
+        } catch (Exception ignored) {}
+        return sent;
+    }
+
     /** 열려 있는 모든 클로드 창에 공지 (백그라운드 스레드에서). 성공하면 null */
     static String broadcast(Context c, String text) {
         try {
